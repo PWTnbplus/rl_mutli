@@ -1,0 +1,153 @@
+project:
+  name: rl-object-detection
+
+run:
+  name: baseline
+  seed: 42
+  device: cuda
+
+data:
+  root: data/raw/VOCdevkit/VOC2012
+  split_dir: data/splits
+  train_split: train_available
+  eval_split: val_available
+  image_set: Main
+  classes:
+    - aeroplane
+
+paths:
+  checkpoints_root: checkpoints
+  logs_root: logs
+  train_outputs_root: outputs/train_runs
+  infer_outputs_root: outputs/infer_results
+  eval_outputs_root: outputs/eval_results
+
+model:
+  image_size: 160
+  stride: 16
+  token_stride: 16
+  code_dim: 320
+  encoder_variant: multiscale_pyramid_rvq
+  encoder_low_stage: 3
+  encoder_mid_stage: 8
+  encoder_high_stage: 12
+  encoder_low_channels: 24
+  encoder_mid_channels: 48
+  encoder_high_channels: 576
+  encoder_multiscale_fusion: true
+  encoder_skip_connections: true
+  encoder_detail_enhance: true
+  encoder_downsample_strategy: fpn_target_stride
+  encoder_low_weight: 0.40
+  encoder_mid_weight: 0.85
+  encoder_high_weight: 1.00
+  encoder_skip_weight: 0.35
+  encoder_detail_weight: 0.25
+  encoder_low_detail_weight: 0.60
+  encoder_mid_detail_weight: 1.00
+  encoder_log_shapes: true
+  rvq_levels: 5
+  rvq_m: 384
+  rvq_topk: 4
+  codebook_bootstrap_images: 8
+  codebook_bootstrap_tokens: 2048
+  min_box_hw: 0.001
+  use_checkpoint: true
+  alpha_blend: 0.9
+
+rl:
+  move_actions: 4
+  his_actions: 8
+  subscale: 0.3
+  max_steps: 32
+  gamma: 0.9
+  stop_warmup_steps: 10000
+  eps_start: 0.95
+  eps_end: 0.1
+  eps_decay_steps: 400000
+  eps_burnin: 8000
+
+train:
+  epochs: 5000
+  batch_size: 128
+  accum_steps: 2
+  lr: 0.005
+  memory_capacity: 40000
+  update_every: 2
+  min_replay: 12000
+  images_per_iter: 4
+  n_agents_per_image: 4
+  target_momentum: 0.005
+  target_warmup_steps: 10000
+  max_grad_norm: 5.0
+  weight_decay: 0.0005
+  optimizer: sgd
+  use_amp: true
+  allow_tf32: true
+  chunk_train_forward: 2
+  table_fp16: true
+  table_workers: 0
+  table_batch: 256
+  save_every_epoch: true
+
+loss:
+  lambda_bbox: 0.25
+  lambda_cls: 1.0
+  aux_box: 0.5
+
+reward:
+  normalize_terms: true
+  normalization_scale: 0.35
+  reward_clip: 2.5
+  quality_iou_weight: 0.45
+  quality_diou_weight: 0.35
+  quality_cls_weight: 0.20
+  localization_iou_weight: 0.45
+  localization_diou_weight: 0.55
+  localization_quality_weight: 0.25
+  classification_gain_weight: 0.30
+  classification_correct_weight: 0.20
+  detection_success_reward: 1.10
+  detection_quality_bonus_weight: 0.75
+  false_positive_penalty: 0.80
+  miss_penalty: 0.95
+  action_step_penalty: 0.015
+  action_step_growth: 1.30
+  action_repeat_penalty: 0.03
+  action_idle_penalty: 0.04
+  action_oscillation_penalty: 0.03
+  boundary_penalty: 0.04
+  idle_iou_threshold: 0.002
+  boundary_eps: 0.002
+  tau_min: 0.2
+  tau_max: 0.7
+  tau_init: 0.3
+  success_cls_threshold: 0.4
+  cls_th: 0.4
+
+replay:
+  per_alpha: 0.6
+  per_beta0: 0.4
+  per_beta_inc: 0.0000015
+  per_eps: 0.01
+
+infer:
+  conf_th: 0.3
+  cls_th: 0.4
+  nms_iou: 0.5
+  max_boxes: 50
+  max_agents: 3
+  stop_on_low_conf: true
+
+visualization:
+  palette:
+    - "#1f77b4"
+    - "#ff7f0e"
+    - "#2ca02c"
+    - "#d62728"
+    - "#9467bd"
+    - "#8c564b"
+    - "#e377c2"
+    - "#7f7f7f"
+    - "#bcbd22"
+    - "#17becf"

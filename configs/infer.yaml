@@ -1,0 +1,8 @@
+run:
+  name: infer_demo
+
+infer:
+  conf_th: 0.25
+  cls_th: 0.4
+  nms_iou: 0.5
+

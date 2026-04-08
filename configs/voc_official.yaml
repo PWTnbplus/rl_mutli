@@ -1,0 +1,4 @@
+data:
+  split_dir:
+  train_split: trainval
+  eval_split: val

@@ -1,0 +1,48 @@
+__pycache__/
+*.py[cod]
+*.so
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+.idea/
+.vscode/
+
+# Virtual environments
+.venv/
+venv/
+env/
+
+# OS files
+.DS_Store
+Thumbs.db
+
+# Runtime artifacts
+logs/*
+!logs/.gitkeep
+outputs/train_runs/*
+!outputs/train_runs/.gitkeep
+outputs/infer_results/*
+!outputs/infer_results/.gitkeep
+outputs/eval_results/*
+!outputs/eval_results/.gitkeep
+checkpoints/*
+!checkpoints/README.md
+!checkpoints/.gitkeep
+
+# Large data
+data/raw/*
+!data/raw/.gitkeep
+!data/README.md
+data/processed/*
+!data/processed/.gitkeep
+data/splits/*
+!data/splits/.gitkeep
+
+# Model exports
+*.pth
+*.pt
+*.onnx
+*.ckpt
+
