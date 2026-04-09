@@ -1,4 +1,5 @@
-data:
+dataset:
   split_dir:
   train_split: trainval
+  val_split: val
   eval_split: val

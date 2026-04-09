@@ -2,18 +2,7 @@ run:
   name: smoke_run
   device: cpu
 
-model:
-  code_dim: 256
-  token_stride: 16
-  encoder_low_channels: 24
-  encoder_mid_channels: 48
-  encoder_high_channels: 576
-  rvq_levels: 4
-  rvq_m: 192
-  codebook_bootstrap_images: 4
-  codebook_bootstrap_tokens: 512
-
-train:
+training:
   epochs: 1
   batch_size: 8
   accum_steps: 1
@@ -21,7 +10,6 @@ train:
   update_every: 1
   min_replay: 8
   images_per_iter: 2
-  n_agents_per_image: 2
   target_warmup_steps: 0
   use_amp: false
   allow_tf32: false
@@ -29,3 +17,16 @@ train:
   table_fp16: false
   table_workers: 0
   table_batch: 16
+
+encoder:
+  latent_dim: 256
+  token_dim: 256
+  max_token_count: 100
+  rvq_levels: 4
+  codebook_size: 192
+  codebook_bootstrap_images: 4
+  codebook_bootstrap_tokens: 512
+
+logging:
+  level: debug
+  log_shapes: true

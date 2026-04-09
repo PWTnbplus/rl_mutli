@@ -6,14 +6,36 @@ run:
   seed: 42
   device: cuda
 
-data:
+dataset:
+  type: voc
   root: data/raw/VOCdevkit/VOC2012
   split_dir: data/splits
   train_split: train_available
+  val_split: val_available
   eval_split: val_available
   image_set: Main
-  classes:
+  multi_class: true
+  class_names:
     - aeroplane
+    - bicycle
+    - bird
+    - boat
+    - bottle
+    - bus
+    - car
+    - cat
+    - chair
+    - cow
+    - diningtable
+    - dog
+    - horse
+    - motorbike
+    - person
+    - pottedplant
+    - sheep
+    - sofa
+    - train
+    - tvmonitor
 
 paths:
   checkpoints_root: checkpoints
@@ -22,66 +44,23 @@ paths:
   infer_outputs_root: outputs/infer_results
   eval_outputs_root: outputs/eval_results
 
-model:
-  image_size: 160
-  stride: 16
-  token_stride: 16
-  code_dim: 320
-  encoder_variant: multiscale_pyramid_rvq
-  encoder_low_stage: 3
-  encoder_mid_stage: 8
-  encoder_high_stage: 12
-  encoder_low_channels: 24
-  encoder_mid_channels: 48
-  encoder_high_channels: 576
-  encoder_multiscale_fusion: true
-  encoder_skip_connections: true
-  encoder_detail_enhance: true
-  encoder_downsample_strategy: fpn_target_stride
-  encoder_low_weight: 0.40
-  encoder_mid_weight: 0.85
-  encoder_high_weight: 1.00
-  encoder_skip_weight: 0.35
-  encoder_detail_weight: 0.25
-  encoder_low_detail_weight: 0.60
-  encoder_mid_detail_weight: 1.00
-  encoder_log_shapes: true
-  rvq_levels: 5
-  rvq_m: 384
-  rvq_topk: 4
-  codebook_bootstrap_images: 8
-  codebook_bootstrap_tokens: 2048
-  min_box_hw: 0.001
-  use_checkpoint: true
-  alpha_blend: 0.9
-
-rl:
-  move_actions: 4
-  his_actions: 8
-  subscale: 0.3
-  max_steps: 32
-  gamma: 0.9
-  stop_warmup_steps: 10000
-  eps_start: 0.95
-  eps_end: 0.1
-  eps_decay_steps: 400000
-  eps_burnin: 8000
-
-train:
-  epochs: 5000
+training:
+  epochs: 200
   batch_size: 128
   accum_steps: 2
+  optimizer: sgd
   lr: 0.005
+  weight_decay: 0.0005
+  scheduler: cosine
+  scheduler_min_lr: 0.00001
+  num_workers: 0
   memory_capacity: 40000
   update_every: 2
   min_replay: 12000
   images_per_iter: 4
-  n_agents_per_image: 4
   target_momentum: 0.005
   target_warmup_steps: 10000
   max_grad_norm: 5.0
-  weight_decay: 0.0005
-  optimizer: sgd
   use_amp: true
   allow_tf32: true
   chunk_train_forward: 2
@@ -89,24 +68,114 @@ train:
   table_workers: 0
   table_batch: 256
   save_every_epoch: true
+  augmentation:
+    horizontal_flip: true
+    color_jitter: false
+
+model:
+  hidden_dim: 256
+  fusion_dim: 192
+  message_dim: 64
+  class_embedding_dim: 32
+  role_embedding_dim: 16
+  class_presence_dim: 64
+  alpha_blend: 0.9
+  use_checkpoint: true
+  presence_teacher_blend: 0.2
+
+encoder:
+  type: multiscale_pyramid_rvq
+  image_size: 160
+  target_stride: 16
+  latent_dim: 320
+  token_dim: 320
+  max_token_count: 144
+  shared_latent: true
+  token_reuse: true
+  feature_reuse: true
+  global_encoding_mode: pooled+roi
+  memory_efficient_mode: true
+  encoder_low_stage: 3
+  encoder_mid_stage: 8
+  encoder_high_stage: 12
+  encoder_low_channels: 24
+  encoder_mid_channels: 48
+  encoder_high_channels: 576
+  multi_scale_fusion: true
+  skip_connections: true
+  detail_enhance: true
+  low_weight: 0.40
+  mid_weight: 0.85
+  high_weight: 1.00
+  skip_weight: 0.35
+  detail_weight: 0.25
+  low_detail_weight: 0.60
+  mid_detail_weight: 1.00
+  log_shapes: false
+  rvq_levels: 5
+  codebook_size: 384
+  rvq_topk: 4
+  codebook_bootstrap_images: 8
+  codebook_bootstrap_tokens: 2048
+  quantization: true
+  min_box_hw: 0.001
+
+agents:
+  num_agents: 5
+  agent_roles:
+    - global_context
+    - local_region
+    - class_focus
+    - box_refine
+    - policy_fusion
+  collaboration_mode: gated_mean
+  communication_steps: 1
+  policy_temperature: 1.0
+  history_actions: 8
+  exploration_start: 0.95
+  exploration_end: 0.10
+  exploration_decay_steps: 400000
+  exploration_burnin: 8000
+  collaboration_weight: 0.20
+  shared_state_dim: 320
+  local_state_dim: 320
+  update_schedule:
+    global_context: 2
+    local_region: 1
+    class_focus: 2
+    box_refine: 1
+    policy_fusion: 1
+  idle_update_scale: 0.35
+  redundancy_iou_threshold: 0.65
 
 loss:
   lambda_bbox: 0.25
   lambda_cls: 1.0
+  lambda_obj: 0.35
+  lambda_comm: 0.10
+  lambda_presence: 0.15
+  lambda_consistency: 0.20
+  lambda_collab_aux: 0.05
   aux_box: 0.5
 
 reward:
+  class_aware: true
   normalize_terms: true
   normalization_scale: 0.35
   reward_clip: 2.5
   quality_iou_weight: 0.45
   quality_diou_weight: 0.35
   quality_cls_weight: 0.20
+  quality_obj_weight: 0.20
   localization_iou_weight: 0.45
   localization_diou_weight: 0.55
   localization_quality_weight: 0.25
   classification_gain_weight: 0.30
   classification_correct_weight: 0.20
+  classification_margin_weight: 0.12
+  objectness_gain_weight: 0.18
+  category_consistency_gain_weight: 0.18
+  presence_gain_weight: 0.10
   detection_success_reward: 1.10
   detection_quality_bonus_weight: 0.75
   false_positive_penalty: 0.80
@@ -117,13 +186,15 @@ reward:
   action_idle_penalty: 0.04
   action_oscillation_penalty: 0.03
   boundary_penalty: 0.04
+  collaboration_consistency_weight: 0.12
+  redundancy_penalty: 0.10
   idle_iou_threshold: 0.002
   boundary_eps: 0.002
+  success_cls_threshold: 0.4
+  success_obj_threshold: 0.4
   tau_min: 0.2
   tau_max: 0.7
   tau_init: 0.3
-  success_cls_threshold: 0.4
-  cls_th: 0.4
 
 replay:
   per_alpha: 0.6
@@ -131,13 +202,39 @@ replay:
   per_beta_inc: 0.0000015
   per_eps: 0.01
 
-infer:
-  conf_th: 0.3
-  cls_th: 0.4
-  nms_iou: 0.5
+logging:
+  level: normal
+  log_memory: true
+  log_shapes: false
+  console_interval: 1
+  shape_trace_interval: 1
+
+evaluation:
+  confidence_threshold: 0.25
+  class_threshold: 0.25
+  objectness_threshold: 0.05
+  score_threshold: 0.05
+  presence_threshold: 0.05
+  category_threshold: 0.10
+  nms_threshold: 0.5
   max_boxes: 50
-  max_agents: 3
+  max_detections: 50
+  max_agents: 5
   stop_on_low_conf: true
+  force_finalize_on_max_steps: true
+  retry_with_relaxed_thresholds_when_empty: true
+  debug_topk: 5
+  debug_low_thresholds:
+    confidence_threshold: 0.05
+    class_threshold: 0.05
+    objectness_threshold: 0.01
+    score_threshold: 0.01
+    presence_threshold: 0.01
+    category_threshold: 0.01
+  metric: voc2007_map50
+  iou_threshold: 0.5
+  use_11_point: true
+  save_visualizations: true
 
 visualization:
   palette:

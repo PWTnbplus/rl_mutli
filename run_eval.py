@@ -45,8 +45,7 @@ def main() -> None:
     )
     print("evaluation complete")
     print(f"summary: {result['summary_json']}")
-    print(f"mean_iou: {result['summary']['mean_iou']:.4f}")
-    print(f"precision@0.5: {result['summary']['precision_at_0_5']:.4f}")
+    print(f"mAP50: {result['summary']['mAP50']:.4f}")
 
 
 if __name__ == "__main__":

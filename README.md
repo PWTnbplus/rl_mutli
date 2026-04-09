@@ -2,572 +2,647 @@
 
 ## 1. 项目简介
 
-这是一个基于 PyTorch 的强化学习目标检测项目。工程当前以 Pascal VOC 风格数据集为输入，通过图像编码器先把图像变成 token grid，再由多智能体 DQN 在图像上不断移动、修正和停止，最终输出目标框。
+本项目实现了一个面向 Pascal VOC 风格目标检测任务的多智能体强化学习检测框架。模型以单张图像为输入，经共享编码器构建统一表示，在多角色智能体协作、策略决策与候选区域持续优化的过程中完成分类、定位与停机判断，最终输出多类别检测结果。
 
-当前仓库已经从早期实验代码整理为可维护的工程结构，日常使用主要围绕下面三条主线：
+当前版本的核心特征如下：
 
-1. `run_train.py`：训练入口，负责数据检查、编码器初始化、token table 构建、强化学习训练和 checkpoint 保存。
-2. `run_infer.py`：单图推理入口，输入 checkpoint 和图片后输出预测结果图与 JSON。
-3. `run_eval.py`：评估入口，按 split 批量推理并汇总评估结果。
+- 默认支持 VOC2007/VOC2012 的 20 类联合训练
+- 编码结构服务于整条训练链路，而非局部传输压缩环节
+- 多智能体模块具备角色分工、共享状态与轻量消息传递机制
+- 检测输出同时建模分类、边框回归与目标性分数
+- 评估阶段提供 VOC 风格多类别 `mAP50`
 
-最近这版工程重点修复了三类可运行性问题：
+整体系统由六个主层次构成：
 
-- Windows 中文路径下 `cv2.imread()` 读图失败。
-- 训练前缺少数据预检查，导致坏样本要到深层阶段才报错。
-- CPU / CUDA 路径没有统一收口，导致无 GPU 时仍走 `pin_memory`、AMP 或 accelerator-only 代码。
-
----
-
-## 2. 项目目录结构
-
-当前重构后的项目目录如下：
-
-```text
-融合/
-├─ configs/            # YAML 配置文件，包含默认配置、训练/推理配置和 smoke 配置
-├─ src/                # 主代码目录，核心包是 src/rl_detection/
-├─ scripts/            # Windows / Shell 便捷脚本与数据集检查脚本
-├─ logs/               # 训练、推理、评估日志输出目录
-├─ checkpoints/        # 训练得到的 best/last checkpoint
-├─ outputs/            # 训练、推理、评估产生的结果文件
-├─ data/               # 数据集目录，包含 raw、processed、splits
-├─ docs/               # 说明文档，补充框架、训练、推理流程
-├─ legacy/             # 历史代码快照和旧实验入口
-├─ experiments/        # 尚未纳入主流程的实验脚本或草稿
-├─ tools/              # 数据准备与辅助工具
-├─ tests/              # 基础可导入性 / 连通性测试
-├─ run_train.py        # 训练入口
-├─ run_infer.py        # 推理入口
-├─ run_eval.py         # 评估入口
-├─ README.md           # 当前说明文档
-└─ requirements.txt    # Python 依赖列表
-```
-
-`src/rl_detection/` 下面的主要模块说明：
-
-- `agents/`：环境操作和框移动相关逻辑。
-- `datasets/`：VOC 数据集读取、split 解析、预检查、图像解码探测。
-- `encoders/`：图像编码器和 token table 构建。
-- `inference/`：单图推理和数据集评估。
-- `models/`：多智能体 DQN 网络定义。
-- `trainers/`：训练循环、经验回放、目标网络更新、日志和 checkpoint。
-- `utils/`：运行时设备管理、I/O、NMS、回放缓冲等公共工具。
+1. 输入与标签组织
+2. 主编码器与多尺度共享表示构建
+3. 共享状态整理与局部 ROI 提取
+4. 多智能体协同与消息传递
+5. 策略决策、候选更新与停机判断
+6. 检测输出与评估
 
 ---
 
-## 3. 环境配置（Windows）
+## 2. 整体架构概览
 
-下面的命令按 Windows + Conda 环境准备方式编写，可以直接复制执行。
+模型的总体数据流如下：
 
-### 3.1 创建 conda 环境
-
-```bat
-conda create -n rl_det python=3.10 -y
-conda activate rl_det
-python -m pip install --upgrade pip
+```mermaid
+flowchart LR
+    A[Input Image + GT Labels] --> B[Shared Encoder]
+    B --> C[Multi-Scale Feature Fusion]
+    C --> D[Shared Token Grid / Latent]
+    D --> E[Global Pooled State]
+    D --> F[ROI Feature Extraction]
+    E --> G[Multi-Agent Shared Context]
+    F --> G
+    G --> H[Role-Aware Policy Network]
+    H --> I[Move / Replace / Stop Actions]
+    I --> J[Box Update + Token Update + Message Update]
+    J --> G
+    H --> K[Classification Head]
+    H --> L[Box Regression Head]
+    H --> M[Objectness Head]
+    K --> N[Detection Output]
+    L --> N
+    M --> N
 ```
 
-### 3.2 安装依赖
+整体结构具备两个基础约束：
 
-默认安装方式：
-
-```bat
-pip install torch torchvision torchaudio --index-url https://download.pytorch.org/whl/cu128
-python -m pip install -r requirements.txt
-```
-
-如果你明确要使用 CUDA 训练，建议先按照 PyTorch 官方页面为你的 CUDA 版本安装匹配的 `torch` / `torchvision`，再补装仓库依赖：
-
-```bat
-python -m pip install -r requirements.txt
-```
-
-说明：
-
-- 本仓库已经支持 CPU 和 CUDA 两种运行方式。
-- 即使你把配置写成 `--device cuda`，只要当前机器没有可用 GPU，训练也会自动回退到 `cpu`，不会再因为 `pin_memory`、AMP 或 accelerator-only 路径直接崩溃。
-
-### 3.3 检查 PyTorch 和设备状态
-
-```bat
-python -c "import torch; print('torch:', torch.__version__); print('cuda_available:', torch.cuda.is_available()); print('device_count:', torch.cuda.device_count())"
-```
-
-如果输出 `cuda_available: False`，说明当前会走 CPU 路径。现在这是受支持的，不需要额外改代码。
-
-### 3.4 基础自检
-
-安装完成后，建议先做一轮轻量自检：
-
-```bat
-python -m pytest tests/test_imports.py
-python -m compileall src run_train.py run_infer.py run_eval.py scripts/check_dataset.py
-python run_train.py --help
-python run_infer.py --help
-python run_eval.py --help
-```
-
-如果你只想快速验证训练主链是否可跑，可以使用仓库自带的 smoke 配置：
-
-```bat
-python run_train.py --config configs\smoke.yaml --run-name smoke_cpu --device cpu
-```
+- 同一张图像在一个 rollout 中只进行一次主编码，后续模块复用同一份共享表示
+- 多类别信息贯穿数据组织、状态构建、奖励计算、策略更新和最终评估，不采用“单类别逐个训练”的处理方式
 
 ---
 
-## 4. 数据集准备
+## 3. 模型架构说明
 
-项目当前按 VOC 风格目录读取数据，默认根目录是：
+### 3.1 Input
 
-```text
-data/raw/VOCdevkit/VOC2012
-```
+输入由图像、类别标签、边框标签和训练过程中的状态信息共同构成。
 
-标准目录结构应当是：
+#### 图像输入
 
-```text
-data/
-└─ raw/
-   └─ VOCdevkit/
-      └─ VOC2012/
-         ├─ JPEGImages/
-         ├─ Annotations/
-         └─ ImageSets/
-            └─ Main/
-               ├─ trainval.txt
-               ├─ train.txt
-               └─ val.txt
-```
+- 输入对象为 VOC 风格数据集中的单张 RGB 图像
+- 图像读取后进入固定输入尺寸，尺寸由 `encoder.image_size` 定义
+- 编码前执行基础尺寸变换，训练主链路围绕统一尺度的张量表示展开
 
-本工程默认还会读取自定义 split：
+图像张量形式如下：
 
-- `data/splits/train_available.txt`
-- `data/splits/val_available.txt`
+- 形状：`[B, 3, H, W]`
+- 通道顺序：RGB
+- 数值范围：`[0, 1]`
 
-如果你想使用仓库外的数据目录，也可以显式指定：
+#### 标签输入
 
-```bat
-python run_train.py --data-root D:\datasets\VOCdevkit\VOC2012
-```
+每张图像在数据集阶段保留完整目标集合，不截断为单一类别或单一目标：
+
+- `gts`：全部目标框集合
+- `class_ids`：图像中所有目标的类别索引
+- `classes_present`：图像中出现的类别集合
+- `multi_hot_labels`：长度为 `num_classes` 的多热标签
+- `num_objects`：图像内目标数量
+
+多类别训练中的标签进入方式如下：
+
+1. 数据集解析阶段读取整张图像全部 GT
+2. 训练 batch 组织阶段保留多类别、多目标信息
+3. 角色分配阶段从同一张图像内的不同 GT 目标中为不同 agent 选取训练目标
+4. 分类监督、objectness 监督、奖励计算和评估统计均使用同一套类别映射
+
+#### 状态输入
+
+训练期间除图像与标签外，还存在与策略有关的动态状态输入：
+
+- 当前候选框 `box_norm`
+- 当前候选框对应的像素坐标 `box_pix`
+- 历史动作序列 `hist_ids`
+- 当前角色索引 `role_id`
+- 当前目标类别索引 `cls_id`
+- 当前图像的多热类别存在向量 `class_presence`
+- 其他 agent 的共享消息 `peer_message`
+
+这些变量共同定义了强化学习策略网络在每个时间步的输入状态。
+
+### 3.2 Encoder
+
+编码器不是单纯的图像压缩模块，而是整个检测框架的统一表示构建模块。其输出同时服务于全局状态建模、局部 ROI 建模、智能体协作、策略决策和最终检测输出。
+
+#### 主干结构
+
+当前编码器基于轻量卷积主干提取三层特征：
+
+- 低层特征：保留较多空间细节
+- 中层特征：平衡局部结构与语义信息
+- 高层特征：提供更强语义表达
+
+这三层特征分别对应：
+
+- 边界与纹理信息
+- 区域结构信息
+- 类别语义信息
+
+#### 多阶段处理逻辑
+
+编码阶段可分为以下子步骤：
+
+**Stage 1: Backbone Feature Extraction**
+
+- 输入图像经过主干网络
+- 在预定义层位点截取 `low / mid / high` 三个尺度特征
+
+**Stage 2: Channel Projection**
+
+- 三个尺度特征通过固定投影映射到统一通道维
+- 输出通道维由 `encoder.token_dim` 控制
+
+**Stage 3: Spatial Alignment**
+
+- 多尺度特征被整理到统一空间分辨率
+- 目标步长由 `encoder.target_stride` 控制
+- 在显存约束开启时，空间尺寸进一步受 `encoder.max_token_count` 约束
+
+**Stage 4: Multi-Scale Fusion**
+
+- 低层、中层、高层特征按权重融合
+- 权重由 `low_weight / mid_weight / high_weight` 控制
+
+**Stage 5: Skip and Detail Enhancement**
+
+- `skip_connections` 控制浅层与中层特征的残差式注入
+- `detail_enhance` 通过高频分量增强边界和纹理信息
+
+**Stage 6: Continuous Latent Formation**
+
+- 得到统一连续表示 `fused feature map`
+- 该表示已经不是单一中间特征图，而是整条链路共享的核心状态载体
+
+**Stage 7: Quantized Token Construction**
+
+- 若量化开关开启，则连续表示进入 RVQ 模块
+- 得到量化后的 `token grid` 与离散索引 `idx_levels`
+- 全局 pooled 向量由量化 token 进一步汇聚得到
+
+#### 编码器的功能定位
+
+编码器在本框架中的职责包括：
+
+- 构造整图共享 latent
+- 为 ROI 提供局部可裁剪表示
+- 为多智能体提供统一状态空间
+- 为消息传递提供共同语义基底
+- 为分类、回归和 objectness 头提供稳定输入
+
+因此，编码器并不是仅用于“前处理压缩”的模块，而是覆盖了：
+
+- 输入表征
+- 状态构建
+- 协作共享
+- 策略决策
+- 检测输出
+
+### 3.3 Shared Representation / Token / Latent
+
+编码后的表示以三种互相关联的形式存在：
+
+#### 1. Shared Token Grid
+
+- 形状为二维空间 token 网格
+- 保留区域级空间结构
+- 用于局部候选框上的 ROI 聚合
+- 被多个 agent 共享复用
+
+#### 2. Global Pooled State
+
+- 从整张图的 token grid 中汇聚得到
+- 表示全局语义上下文
+- 供 `global_context` 与 `policy_fusion` 等角色使用
+
+#### 3. Quantized Code Indices
+
+- 来自 RVQ 的离散索引层级
+- 在替换动作中参与 token 更新
+- 将动作空间与共享编码空间直接耦合
+
+共享表示的设计目标如下：
+
+- 避免同一张图像被多个 agent 重复编码
+- 避免局部特征、全局特征和通信特征分别维护独立的大型高维表示
+- 避免高分辨率阶段通道和 token 数无约束膨胀
+- 保留足够的类别语义、边界信息和区域结构信息
+
+### 3.4 Multi-Agent Collaboration
+
+多智能体模块是本框架的核心决策层。智能体数量由 `agents.num_agents` 控制，角色列表由 `agents.agent_roles` 定义。默认配置包含五个角色：
+
+- `global_context`
+- `local_region`
+- `class_focus`
+- `box_refine`
+- `policy_fusion`
+
+#### 角色职责
+
+**global_context**
+
+- 接收全局 pooled state
+- 强调整图语义、类别存在性和全局一致性
+- 对停机判断与类别选择稳定性影响较大
+
+**local_region**
+
+- 侧重局部 ROI 表示
+- 优先缩小候选区域
+- 对位移动作与快速聚焦更敏感
+
+**class_focus**
+
+- 强化类别区分
+- 对多类别竞争关系更敏感
+- 在同类相似目标较多的图像中承担类别判别职责
+
+**box_refine**
+
+- 侧重边框微调
+- 更关注边界贴合与定位质量
+
+**policy_fusion**
+
+- 汇总全局状态、局部状态与其他角色消息
+- 对最终停机和输出整合起主导作用
+
+#### 共享信息类型
+
+多智能体之间共享的信息包括：
+
+- 整图 pooled 特征
+- 当前图像多热类别存在向量
+- 局部 ROI 特征
+- 中间消息向量 `message`
+- 候选框状态
+
+共享机制不是简单拼接所有特征，而是采用门控融合：
+
+1. 每个 agent 先计算自身隐状态
+2. 消息头输出一个低维 `message`
+3. 同图像内其他 agent 的消息按轻量聚合方式形成 `peer_message`
+4. 门控模块决定当前角色从共享消息中吸收多少信息
+
+#### 协作机制与检测任务的关系
+
+该协作方式直接服务于检测任务中的三类困难：
+
+- 多目标竞争：多个候选区域需要并行更新
+- 多类别干扰：局部区域可能存在相似但不同类别的目标
+- 全局与局部脱节：局部特征可能不足以支持可靠停机判断
+
+多角色协作使整图语义、局部边界与类别判别在同一时间步内共同作用于动作选择。
+
+### 3.5 Policy and Decision
+
+策略决策阶段连接共享表示与检测动作空间。
+
+#### 状态建模
+
+每个 agent 在每个时间步的策略输入由以下部分拼接或融合得到：
+
+- ROI 聚合特征 `feat_roi`
+- 全局 pooled 特征 `global_feat`
+- 历史动作 one-hot 编码 `act_hist`
+- 当前目标类别嵌入 `cls_emb`
+- 当前角色嵌入 `role_emb`
+- 当前候选框位置编码 `box_pe`
+- 图像级多热类别存在向量 `class_presence`
+- 来自其他 agent 的 `peer_message`
+
+该状态表示兼具：
+
+- 空间信息
+- 类别信息
+- 动作历史
+- 角色身份
+- 多智能体上下文
+
+#### 策略输出
+
+策略网络输出以下结果：
+
+- `q_all`：全部动作的 Q 值
+- `reg_k`：替换动作对应的候选框回归参数
+- `cls_logits`：分类输出
+- `obj_logit`：目标性输出
+- `message`：发送给其他 agent 的中间消息
+
+动作空间由三部分组成：
+
+1. `move`：框平移动作
+2. `replace`：基于 RVQ token 的替换动作
+3. `stop`：停止当前 agent 的搜索并触发输出判断
+
+#### 状态更新
+
+每个时间步结束后，系统更新：
+
+- 当前候选框位置
+- 历史动作缓存
+- token grid 中的局部编码
+- agent 消息缓存
+- agent 是否继续存活
+
+该循环构成单图像内部的 rollout 过程。
+
+#### 奖励信号
+
+奖励信号在训练中承担策略学习监督。当前奖励由多个子项组成：
+
+- 定位改进奖励
+- 分类提升奖励
+- objectness 提升奖励
+- 协作一致性奖励
+- 检测成功奖励
+- 误检惩罚
+- 漏检惩罚
+- 动作冗余与无效动作惩罚
+
+多类别训练下，策略网络显式感知类别信息：
+
+- `cls_id` 进入类别嵌入
+- `class_presence` 进入图像级类别上下文
+- 分类头直接输出 `num_classes` 维结果
+- reward 中包含类别概率增益与类别 margin 项
+
+### 3.6 Detection Head
+
+检测头位于策略网络顶部，对当前 agent 状态执行多任务输出。
+
+#### 输入
+
+检测头接收的输入是策略主干隐状态，即融合了：
+
+- ROI 局部表示
+- 全局共享表示
+- 类别上下文
+- 角色上下文
+- 消息上下文
+
+#### 输出分支
+
+**Classification Head**
+
+- 输出维度为 `num_classes`
+- VOC 默认对应 20 类
+- 用于类别预测与类别奖励计算
+
+**Box Regression Head**
+
+- 对应 `reg_k`
+- 为替换动作提供候选框修正参数
+- 与当前动作选择共同决定框的更新方式
+
+**Objectness Head**
+
+- 输出目标性分数
+- 用于补充“该区域是否真实包含目标”的判断
+- 在训练奖励和推理阈值判断中共同使用
+
+**Stop Decision**
+
+- 来自 `q_all` 中的停机动作分支
+- 决定当前 agent 是否结束搜索并提交检测候选
+
+#### 多类别输出维度
+
+多类别训练中，分类头输出维度严格由 `dataset.class_names` 决定：
+
+- VOC2007/VOC2012 默认：20 维
+- 其他数据集：与自定义类别列表长度一致
+
+### 3.7 Output
+
+训练阶段和推理阶段的输出不完全相同。
+
+#### 训练阶段输出
+
+训练阶段主要输出：
+
+- Q 值与动作选择结果
+- 分类 logits
+- 边框回归结果
+- objectness 分数
+- 消息向量
+- 多项 reward
+- 各类损失项
+
+训练日志中会持续记录：
+
+- `loss`
+- `q`
+- `cls`
+- `box`
+- `obj`
+- `comm`
+- `reward`
+- `classes_in_batch`
+- `mem`
+
+#### 推理阶段输出
+
+推理阶段每个有效候选输出以下信息：
+
+- `class_id`
+- `class_name`
+- `box`
+- `confidence`
+- `class_probability`
+- `objectness`
+- `score`
+
+所有候选在类别内执行 `class-aware NMS` 后形成最终多类别检测结果。
 
 ---
 
-## 5. 数据集检查
+## 4. 多类别联合训练机制
 
-训练前强烈建议先跑数据集检查脚本：
+本框架的多类别联合训练不是将类别数简单扩展到 20，而是对整条训练链路做统一改造。
 
-```bat
-python scripts\check_dataset.py --data-root data\raw\VOCdevkit\VOC2012
-```
+### 4.1 数据组织
 
-这个脚本会检查：
+- 每张图像保留全部 GT
+- 标签以多目标、多类别形式进入 batch
+- 每个 batch 中同时包含多张图像与多个类别
 
-- `JPEGImages/` 是否存在。
-- `Annotations/` 是否存在。
-- `ImageSets/Main/` 是否存在。
-- split 文件是否存在。
-- split 中的样本 id 数量和预览。
-- split 中的图片和 XML 是否能在当前数据目录下找到。
-- 随机抽样图片是否能成功解码。
+### 4.2 角色目标分配
 
-如果你看到 `2007_*.jpg` 出现在 `VOC2012` 目录里，不要立刻判断为版本混用。Pascal VOC 2012 trainval 本身就可能包含这些 id。只有当 split 里的 id 在 `JPEGImages/` 或 `Annotations/` 下实际缺失时，才应该怀疑版本错配。
+同一张图像内，不同角色从不同目标或不同类别分布中选取训练目标：
 
----
+- 大目标
+- 小目标
+- 类别覆盖目标
+- 中心区域目标
+- 用于融合决策的补充目标
 
-## 6. 配置说明
+这种分配方式避免所有 agent 围绕同一个目标做重复训练。
 
-常用配置文件位于 `configs/`：
+### 4.3 多类别感知决策
 
-- `default.yaml`：全局默认配置。
-- `train.yaml`：训练配置覆盖。
-- `infer.yaml`：推理配置覆盖。
-- `rl.yaml`：强化学习相关配置。
-- `smoke.yaml`：轻量 smoke 配置，适合验证训练链路。
+多类别信息通过三条路径进入决策层：
 
-最常用的运行时参数有：
+1. 类别嵌入 `cls_id`
+2. 图像级类别存在向量 `class_presence`
+3. 分类头与 objectness 头联合输出
 
-- `--config`：追加一个或多个 YAML 配置文件。
-- `--data-root`：指定 VOC 根目录。
-- `--split-dir`：指定 split 文本目录。
-- `--run-name`：指定本次运行名称。
-- `--device`：指定 `cpu`、`cuda` 或 `cuda:0`。
+### 4.4 多类别奖励
 
-示例：
+奖励不再以“是否找到单一目标”为唯一标准，而是同时考虑：
 
-```bat
-python run_train.py --config configs\smoke.yaml --run-name exp_cpu --device cpu
-```
+- 正确类别概率是否提升
+- 目标类别相对其他类别的 margin 是否提升
+- objectness 是否提升
+- 停机时是否达到 IoU、类别与 objectness 的联合阈值
 
-### 6.1 奖励函数说明
+### 4.5 多类别评估
 
-当前版本的奖励函数已经从“单一增量 reward”重构为面向目标检测的分项加权形式。训练时每一步的总奖励由下面几部分构成：
+评估阶段按类别分别收集预测和 GT，并计算：
 
-```text
-reward_total =
-  reward_localization
-+ reward_classification
-+ reward_detection
-- penalty_false_positive
-- penalty_miss
-- penalty_action
-```
-
-其中每一项的含义如下：
-
-- `reward_localization`
-  - 由 `IoU` 增量、`DIoU` 增量和检测质量改善项组成。
-  - 目标是让框不仅“碰到目标”，还要持续向更高质量框收敛。
-- `reward_classification`
-  - 包含目标类别概率提升项和分类是否更正确的项。
-  - 避免策略只会找框，不关注类别一致性。
-- `reward_detection`
-  - 当 agent 在 stop 动作上同时满足 `IoU` 阈值、类别概率阈值和分类正确时，给出明确正奖励。
-  - 这是最终“正确检测”的直接激励。
-- `penalty_false_positive`
-  - agent 提前 stop，但框质量或分类不够好时，给负奖励。
-  - 用来压制误检和低质量终止。
-- `penalty_miss`
-  - 到达 episode 末尾仍未有效停止时，对漏检进行惩罚。
-- `penalty_action`
-  - 由步长惩罚、重复动作惩罚、无效动作惩罚、来回震荡惩罚和边界惩罚组成。
-  - 目的是让策略更高效、更平滑，而不是无意义乱试。
-
-当前 reward 相关可调配置主要包括：
-
-- `reward.localization_iou_weight`
-- `reward.localization_diou_weight`
-- `reward.localization_quality_weight`
-- `reward.classification_gain_weight`
-- `reward.classification_correct_weight`
-- `reward.detection_success_reward`
-- `reward.detection_quality_bonus_weight`
-- `reward.false_positive_penalty`
-- `reward.miss_penalty`
-- `reward.action_step_penalty`
-- `reward.action_repeat_penalty`
-- `reward.action_idle_penalty`
-- `reward.action_oscillation_penalty`
-- `reward.boundary_penalty`
-- `reward.normalize_terms`
-- `reward.normalization_scale`
-
-训练日志和 `train_log.json` 中现在会记录这些 reward 分项的 epoch 级曲线：
-
-- `avg_reward`
-- `reward_localization`
-- `reward_classification`
-- `reward_detection`
-- `reward_fp_penalty`
-- `reward_miss_penalty`
-- `reward_action_penalty`
-- `reward_iou_term`
-- `reward_diou_term`
-- `reward_quality_term`
-- `reward_cls_gain_term`
-- `reward_cls_correct_term`
-- `reward_step_penalty`
-- `reward_repeat_penalty`
-- `reward_idle_penalty`
-- `reward_oscillation_penalty`
-- `reward_boundary_penalty`
-- `repeat_rate`
-- `idle_rate`
-- `oscillation_rate`
-- `boundary_rate`
-- `stop_success_rate`
-- `mean_quality`
-
-### 6.2 编码器结构说明
-
-当前编码器已经从“单尺度末端 feature + 直接 RVQ”改成了更强调信息保留的多尺度结构，核心思路如下：
-
-1. 从 `MobileNetV3-Small` 中同时保留三层特征：
-   - 低层：约 `20x20`
-   - 中层：约 `10x10`
-   - 高层：约 `5x5`
-2. 用固定投影把三层特征映射到统一 `code_dim`。
-3. 使用多尺度融合，而不是只看最高层语义特征。
-4. 加入 skip 融合，让浅层局部细节能直接传到最终 token grid。
-5. 加入 detail enhancement，通过高通残差信号强化边界和纹理信息。
-6. 在 RVQ 量化前，先得到一个更完整的连续特征图，再做离散化。
-7. RVQ codebook 不再依赖纯随机初始化，而是先用真实图像特征做 bootstrap 初始化，减少量化塌缩。
-
-相对旧版，这样做的收益主要是：
-
-- 早期不再只依赖高层 `5x5` 特征，空间压缩更温和。
-- 小目标和边界信息不再在编码器前半段就被完全抹掉。
-- 中层和低层纹理信息可以通过 skip 和 detail 分支保留下来。
-- 量化前的连续表示更完整，codebook 初始化也更贴近真实数据分布。
-
-当前编码器相关可调配置包括：
-
-- `model.code_dim`
-- `model.token_stride`
-- `model.encoder_low_stage`
-- `model.encoder_mid_stage`
-- `model.encoder_high_stage`
-- `model.encoder_low_channels`
-- `model.encoder_mid_channels`
-- `model.encoder_high_channels`
-- `model.encoder_multiscale_fusion`
-- `model.encoder_skip_connections`
-- `model.encoder_detail_enhance`
-- `model.encoder_downsample_strategy`
-- `model.encoder_low_weight`
-- `model.encoder_mid_weight`
-- `model.encoder_high_weight`
-- `model.encoder_skip_weight`
-- `model.encoder_detail_weight`
-- `model.encoder_low_detail_weight`
-- `model.encoder_mid_detail_weight`
-- `model.rvq_levels`
-- `model.rvq_m`
-- `model.rvq_topk`
-- `model.codebook_bootstrap_images`
-- `model.codebook_bootstrap_tokens`
-
-编码阶段日志现在会输出：
-
-- 低层 / 中层 / 高层特征 shape
-- 投影后 shape
-- 融合后 token grid shape
-- 量化后 shape
-- pooled feature shape
-
-### 6.3 最小验证流程
-
-如果你刚修改了 reward 或 encoder，建议至少先跑一轮 smoke 训练确认主链路正常：
-
-```bat
-python run_train.py --config configs\smoke.yaml --run-name smoke_reward_encoder --device cpu
-```
-
-建议重点检查：
-
-- `logs/smoke_reward_encoder/train.log`
-  - 是否出现 `encoder shape trace`
-  - 是否出现 `reward_loc`、`reward_cls`、`reward_det`、`reward_pen`
-  - epoch 结束时是否出现 `step_pen`、`repeat_pen`、`idle_pen`、`osc_pen`、`boundary_pen`
-- `logs/smoke_reward_encoder/train_log.json`
-  - 是否包含 `reward_localization`
-  - 是否包含 `reward_classification`
-  - 是否包含 `reward_detection`
-  - 是否包含 `reward_step_penalty`
-  - 是否包含 `reward_repeat_penalty`
-  - 是否包含 `reward_idle_penalty`
-  - 是否包含 `reward_oscillation_penalty`
-  - 是否包含 `reward_boundary_penalty`
-
-如果你要做最小 reward 对比实验，可以先固定同一个 `smoke.yaml`，只改 reward 权重，然后比较：
-
-- `avg_reward`
-- `reward_localization`
-- `reward_detection`
-- `reward_action_penalty`
-- `repeat_rate`
-- `idle_rate`
-- `stop_success_rate`
-
-如果你要做编码器侧验证，可以重点看：
-
-- `encoder shape trace` 里的 low / mid / high feature shape
-- `fused_shape` 是否比旧版单尺度末端特征保留了更高空间分辨率
-- `quantized_shape` 和 `pooled_shape` 是否与 `model.code_dim`、`model.token_stride` 一致
+- 每类 AP50
+- 全部类别的 `mAP50`
 
 ---
 
-## 7. 训练
+## 5. 编码结构的全局优化思想
 
-默认训练方式：
+本框架中的编码结构不再被定义为局部前处理模块，而是整个检测系统的共享信息基础设施。
 
-```bat
-python run_train.py --data-root data\raw\VOCdevkit\VOC2012 --run-name train_baseline
-```
+### 5.1 统一表示复用
 
-显式使用 CPU：
+同一份共享表示被以下模块复用：
 
-```bat
-python run_train.py --data-root data\raw\VOCdevkit\VOC2012 --run-name train_cpu --device cpu
-```
+- backbone 后的全局状态构建
+- ROI 局部状态提取
+- 多智能体消息传递
+- 策略输入
+- 检测头输入
 
-显式请求 CUDA：
+### 5.2 显存控制策略
 
-```bat
-python run_train.py --data-root data\raw\VOCdevkit\VOC2012 --run-name train_gpu --device cuda
-```
+显存控制通过结构级约束实现，而不是事后裁剪：
 
-当前训练入口的设备策略是：
+- 控制 token 数量上限 `max_token_count`
+- 控制共享通道维 `token_dim`
+- 控制统一步长 `target_stride`
+- 使用 token 复用而非多分支重复编码
+- 使用共享 latent 而非每个 agent 独立高维特征构建
 
-1. 优先读取配置里的 `run.device` 或命令行 `--device`。
-2. 如果请求的是 `cuda`，但 `torch.cuda.is_available()` 为 `False`，会自动回退到 `cpu`。
-3. 只有 `device.type == "cuda"` 时，才会启用：
-   - `pin_memory`
-   - AMP
-   - CUDA 相关加速路径
+### 5.3 信息完整性与效率平衡
 
-训练输出位置：
+该设计在以下目标之间寻求平衡：
 
-- 日志：`logs/<run-name>/`
-- checkpoint：`checkpoints/<run-name>/`
-- 训练摘要：`outputs/train_runs/<run-name>/`
-
----
-
-## 8. 推理
-
-单图推理示例：
-
-```bat
-python run_infer.py --checkpoint checkpoints\train_baseline\best.pth --image path\to\test.jpg
-```
-
-如果要显式指定设备：
-
-```bat
-python run_infer.py --checkpoint checkpoints\train_baseline\best.pth --image path\to\test.jpg --device cpu
-```
-
-推理输出通常位于：
-
-- `outputs/infer_results/<run-name>/xxx.pred.jpg`
-- `outputs/infer_results/<run-name>/xxx.pred.json`
+- 多尺度语义表达
+- 边界和细节保留
+- 多智能体共享一致性
+- GPU 显存占用
+- 训练阶段吞吐效率
 
 ---
 
-## 9. 评估
+## 6. 训练与推理流程概述
 
-评估示例：
+### 6.1 训练流程
 
-```bat
-python run_eval.py --checkpoint checkpoints\train_baseline\best.pth --data-root data\raw\VOCdevkit\VOC2012 --split val
+**Stage 1: 数据集预检查**
+
+- 检查 VOC 目录结构
+- 检查 split 文件
+- 检查图像与标注可读性
+
+**Stage 2: 样本解析**
+
+- 读取图像尺寸
+- 解析全部 GT
+- 生成多热类别标签
+
+**Stage 3: Token Table 构建**
+
+- 对训练图像进行一次主编码
+- 生成共享 token grid
+- 构建量化索引缓存
+
+**Stage 4: Batch Rollout**
+
+- 按图像组织 batch
+- 为每张图像分配多个角色 agent
+- 根据动作空间执行平移、替换和停机决策
+
+**Stage 5: Replay 与优化**
+
+- 将 transition 写入回放池
+- 采样回放池进行 Q 学习、多任务检测学习与通信一致性学习
+
+### 6.2 推理流程
+
+1. 输入单张图像
+2. 进行一次主编码
+3. 为每个类别和多个角色 agent 生成候选
+4. 根据停机动作筛选有效候选
+5. 计算分类分数、objectness 与总分
+6. 执行 class-aware NMS
+7. 输出最终检测结果
+
+---
+
+## 7. 配置与运行入口
+
+### 7.1 配置结构
+
+主配置分组如下：
+
+- `dataset`
+- `training`
+- `model`
+- `encoder`
+- `agents`
+- `loss`
+- `reward`
+- `logging`
+- `evaluation`
+
+参数说明文档位于：
+
+- [docs/config_readme.md](docs/config_readme.md)
+
+### 7.2 运行入口
+
+训练入口：
+
+```bash
+python run_train.py --config configs/train.yaml --run-name voc20_joint --device cuda
 ```
 
-评估输出通常位于：
+推理入口：
 
-- `outputs/eval_results/<run-name>/<split>/summary.json`
-- `outputs/eval_results/<run-name>/<split>/per_image.json`
-
----
-
-## 10. 日志与输出
-
-训练阶段最常看的两个日志文件：
-
-- `logs/<run-name>/train.log`
-- `logs/<run-name>/train.error.log`
-
-当前日志系统已经增强到会记录：
-
-- 当前 `data_root`
-- 当前 split 文件路径
-- `requested_device`
-- `device`
-- `use_cuda`
-- `use_amp`
-- `pin_memory`
-- token table build 阶段的样本数
-- 图像读取失败时的 `path`、`repr(path)`、文件是否存在、文件大小和抛出位置
-
----
-
-## 11. 常见问题排查
-
-### 11.1 Windows 中文路径读图失败
-
-项目已经把 token table 阶段的图像读取从 `cv2.imread(path)` 改成了更稳妥的方式：
-
-```python
-data = np.fromfile(path, dtype=np.uint8)
-image = cv2.imdecode(data, cv2.IMREAD_COLOR)
+```bash
+python run_infer.py --checkpoint checkpoints/voc20_joint/best.pth --image path/to/test.jpg
 ```
 
-这可以绕开 OpenCV 在 Windows 中文路径下直接返回空图的问题。
+评估入口：
 
-### 11.2 训练前就做数据预检查
-
-`run_train.py` 在训练前会先做预检查：
-
-- 数据目录是否存在
-- split 文件是否存在
-- 是否至少有可用样本和 GT
-- 若干张样本是否能成功解码
-
-如果这些检查失败，训练会在入口处明确报错，而不是拖到深层 `token table build` 才报 OpenCV assertion。
-
-### 11.3 CPU / CUDA 兼容
-
-当前工程已经统一了设备管理：
-
-- 如果请求 `cuda` 但机器无 GPU，会自动回退到 `cpu`
-- CPU 模式下自动关闭 `pin_memory`
-- CPU 模式下自动关闭 AMP
-- 代码中不再默认假定 accelerator 一定存在
-
-因此下面这些旧问题应该已经被修复：
-
-- `pin_memory argument is set as true but no accelerator is found`
-- `torch.cuda.amp.autocast(args...) is deprecated`
-- `Cannot access accelerator device when none is available`
-
-### 11.4 先跑哪个脚本定位问题
-
-推荐排查顺序：
-
-1. 先看 `logs/<run-name>/train.error.log`
-2. 再看 `logs/<run-name>/train.log`
-3. 跑 `python scripts\check_dataset.py --data-root ...`
-4. 再决定是修数据、修 split，还是修训练配置
-
----
-
-## 12. 修改备忘录 / 更新日志
-
-### 2026-04-07
-
-本次更新把 README 作为正式交付物一起补全，并同步记录最近的工程修复内容。
-
-#### 代码层修复
-
-- 修复了 Windows 中文路径下 OpenCV 直接读图失败的问题，改为 `numpy.fromfile + cv2.imdecode`。
-- 在数据集读取、训练预检查和 token table build 阶段补充了更完整的图像路径诊断日志。
-- 为 token table build 增加了坏样本跳过和更清晰的失败提示。
-- 新增 `scripts/check_dataset.py`，用于在训练前检查 VOC 目录结构、split 和图像解码状态。
-- 统一了 CPU / CUDA 运行时设备管理：
-  - 若请求 `cuda` 但无可用 GPU，则自动回退到 `cpu`
-  - 仅在 CUDA 模式下启用 `pin_memory`
-  - 仅在 CUDA 模式下启用 AMP
-  - 将 AMP 接口升级为 `torch.amp.autocast(...)`
-- 修复了 CPU smoke 训练路径上的半精度兼容问题。
-
-#### 文档层修复
-
-- 重写并补全了根目录 `README.md`。
-- 增加了项目简介、目录结构、Windows 环境配置、数据集准备、训练 / 推理 / 评估说明。
-- 增加了日志与排错说明。
-- 增加了本“修改备忘录 / 更新日志”章节，方便后续继续维护。
-
-### [2026-04-07] 奖励函数与编码结构重构
-
-- 重构奖励函数，引入检测正确性、IoU / DIoU 定位质量、分类一致性、误检惩罚、漏检惩罚与动作效率惩罚。
-- 增加 reward 各子项日志，便于分析训练信号来源，而不是只看总 reward。
-- 将编码器从单尺度末端压缩改为多尺度融合结构，保留低层、中层和高层特征。
-- 在编码主干中加入更强的 skip / residual 融合和 detail enhancement，减轻压缩造成的信息断裂。
-- 将 RVQ codebook 初始化改为真实特征 bootstrap，减少随机量化带来的表征塌缩。
-- 同步扩展 YAML 配置，使 reward 权重、量化规模和编码器融合参数都可调。
-
----
-
-## 13. 快速开始
-
-如果你只想最快把工程跑起来，按下面顺序执行即可：
-
-```bat
-conda create -n rl_det python=3.10 -y
-conda activate rl_det
-python -m pip install --upgrade pip
-python -m pip install -r requirements.txt
-python scripts\check_dataset.py --data-root data\raw\VOCdevkit\VOC2012
-python run_train.py --config configs\smoke.yaml --run-name smoke_cpu --device cpu
+```bash
+python run_eval.py --checkpoint checkpoints/voc20_joint/best.pth --split val
 ```
 
-如果 smoke 训练能跑通，再换成正式训练配置即可。
+### 7.3 训练期监控
+
+训练日志包含以下核心信息：
+
+- epoch / batch
+- learning rate
+- 总损失与各分项损失
+- reward 总值与关键子项
+- `classes_in_batch`
+- GPU 显存摘要
+- 模型参数量
+- 估计 FLOPs
+- 编码器关键 shape trace
+
+---
+
+## 8. 修改备忘录 / 更新日志
+
+## [2026-04-09] README 架构文档重写
+
+- 重写 README 的模型架构说明部分
+- 按 Input → Encoder → Shared Representation → Multi-Agent Collaboration → Policy / Detection Head → Output 的链路系统整理模型结构
+- 补充多类别联合训练机制说明
+- 补充编码结构全局优化思想说明
+- 补充多智能体协作与共享表示机制说明
+- 统一 README 表达风格，移除口语化、对话式、AI 助手式表述
+
+## [2026-04-08] 多类别联合训练与全局编码优化
+
+- 将训练流程从单类别模式重构为多类别联合训练，支持 VOC2007 20 类同时训练
+- 重构数据集解析、类别映射、分类输出与奖励逻辑，使其适配多类别检测任务
+- 优化训练日志与进度条展示，增加多类别训练状态、奖励分项与显存信息输出
+- 新增配置文件说明文档，详细解释主要参数的作用与调节方式
+- 重构多智能体协作机制，增强角色分工、共享表示与协同决策能力
+- 将编码优化从传输层局部方案扩展为面向整个训练链路的全局共享表示结构
+- 在降低中间冗余维度与显存占用的同时，尽量保持关键信息完整性

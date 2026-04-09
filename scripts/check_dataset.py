@@ -11,6 +11,7 @@ SRC_ROOT = PROJECT_ROOT / "src"
 if str(SRC_ROOT) not in sys.path:
     sys.path.insert(0, str(SRC_ROOT))
 
+from rl_detection.config import VOC2007_CLASS_NAMES
 from rl_detection.datasets import inspect_voc_dataset, load_samples, probe_image_file, run_voc_preflight
 from rl_detection.datasets.voc import list_split
 
@@ -32,7 +33,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--split-dir", default="data/splits", help="Directory containing split txt files. Use 'none' to disable.")
     parser.add_argument("--split", default="train_available", help="Split name without extension.")
     parser.add_argument("--image-set", default="Main", help="VOC image set subdirectory.")
-    parser.add_argument("--classes", nargs="+", default=["aeroplane"], help="Target classes used by training.")
+    parser.add_argument("--classes", nargs="+", default=VOC2007_CLASS_NAMES, help="Target classes used by training.")
     parser.add_argument("--probe", type=int, default=8, help="How many usable samples to decode-check.")
     parser.add_argument("--seed", type=int, default=42, help="Random seed for sample probing.")
     parser.add_argument("--preview", type=int, default=10, help="How many ids to preview from the split file.")

@@ -4,29 +4,8 @@ rl:
   subscale: 0.3
   max_steps: 32
   gamma: 0.9
-
-reward:
-  normalize_terms: true
-  normalization_scale: 0.35
-  reward_clip: 2.5
-  localization_iou_weight: 0.45
-  localization_diou_weight: 0.55
-  localization_quality_weight: 0.25
-  classification_gain_weight: 0.30
-  classification_correct_weight: 0.20
-  detection_success_reward: 1.10
-  detection_quality_bonus_weight: 0.75
-  false_positive_penalty: 0.80
-  miss_penalty: 0.95
-  action_step_penalty: 0.015
-  action_step_growth: 1.30
-  action_repeat_penalty: 0.03
-  action_idle_penalty: 0.04
-  action_oscillation_penalty: 0.03
-  boundary_penalty: 0.04
-  quality_iou_weight: 0.45
-  quality_diou_weight: 0.35
-  quality_cls_weight: 0.20
-  idle_iou_threshold: 0.002
-  boundary_eps: 0.002
-  success_cls_threshold: 0.4
+  stop_warmup_steps: 10000
+  eps_start: 0.95
+  eps_end: 0.10
+  eps_decay_steps: 400000
+  eps_burnin: 8000

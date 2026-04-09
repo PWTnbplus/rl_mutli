@@ -158,6 +158,12 @@ class PeRVQEncoder(nn.Module):
         detail_weight: float,
         low_detail_weight: float,
         mid_detail_weight: float,
+        max_token_count: int,
+        shared_latent: bool,
+        token_reuse: bool,
+        feature_reuse: bool,
+        global_encoding_mode: str,
+        memory_efficient_mode: bool,
         log_shapes: bool,
     ) -> None:
         super().__init__()
@@ -177,6 +183,12 @@ class PeRVQEncoder(nn.Module):
         self.detail_weight = float(detail_weight)
         self.low_detail_weight = float(low_detail_weight)
         self.mid_detail_weight = float(mid_detail_weight)
+        self.max_token_count = int(max_token_count)
+        self.shared_latent = bool(shared_latent)
+        self.token_reuse = bool(token_reuse)
+        self.feature_reuse = bool(feature_reuse)
+        self.global_encoding_mode = str(global_encoding_mode)
+        self.memory_efficient_mode = bool(memory_efficient_mode)
         self.log_shapes = bool(log_shapes)
 
         self.feats = _mnetv3_small_backbone()
@@ -209,11 +221,21 @@ class PeRVQEncoder(nn.Module):
 
     def _target_hw(self, x: torch.Tensor, high: torch.Tensor) -> tuple[int, int]:
         if self.target_stride > 0:
-            return (
+            target_hw = (
                 max(1, int(x.shape[-2] // self.target_stride)),
                 max(1, int(x.shape[-1] // self.target_stride)),
             )
-        return high.shape[-2], high.shape[-1]
+        else:
+            target_hw = high.shape[-2], high.shape[-1]
+        if self.memory_efficient_mode and self.max_token_count > 0:
+            tokens = max(1, target_hw[0] * target_hw[1])
+            if tokens > self.max_token_count:
+                scale = (self.max_token_count / float(tokens)) ** 0.5
+                target_hw = (
+                    max(1, int(target_hw[0] * scale)),
+                    max(1, int(target_hw[1] * scale)),
+                )
+        return target_hw
 
     def encode_continuous(self, x: torch.Tensor) -> tuple[torch.Tensor, dict[str, tuple[int, ...] | str | int]]:
         low, mid, high = self._extract_backbone_features(x)
@@ -245,6 +267,12 @@ class PeRVQEncoder(nn.Module):
             "fused_shape": tuple(fused.shape),
             "token_stride": self.target_stride,
             "encoder_variant": "multiscale_pyramid_rvq",
+            "max_token_count": self.max_token_count,
+            "shared_latent": self.shared_latent,
+            "token_reuse": self.token_reuse,
+            "feature_reuse": self.feature_reuse,
+            "global_encoding_mode": self.global_encoding_mode,
+            "memory_efficient_mode": self.memory_efficient_mode,
         }
         self.last_debug = debug
         return fused, debug
@@ -278,30 +306,37 @@ class PeRVQEncoder(nn.Module):
 
 
 def build_encoder(device: torch.device, cfg: dict, use_amp: bool | None = None) -> PeRVQEncoder:
-    resolved_use_amp = bool(cfg["train"]["use_amp"]) and device.type == "cuda" if use_amp is None else bool(use_amp)
+    encoder_cfg = cfg["encoder"]
+    resolved_use_amp = bool(cfg["training"]["use_amp"]) and device.type == "cuda" if use_amp is None else bool(use_amp)
     encoder = PeRVQEncoder(
-        code_dim=int(cfg["model"]["code_dim"]),
-        rvq_levels=int(cfg["model"]["rvq_levels"]),
-        rvq_m=int(cfg["model"]["rvq_m"]),
+        code_dim=int(encoder_cfg["token_dim"]),
+        rvq_levels=int(encoder_cfg["rvq_levels"]),
+        rvq_m=int(encoder_cfg["codebook_size"]),
         use_amp=resolved_use_amp,
-        low_stage=int(cfg["model"]["encoder_low_stage"]),
-        mid_stage=int(cfg["model"]["encoder_mid_stage"]),
-        high_stage=int(cfg["model"]["encoder_high_stage"]),
-        low_channels=int(cfg["model"]["encoder_low_channels"]),
-        mid_channels=int(cfg["model"]["encoder_mid_channels"]),
-        high_channels=int(cfg["model"]["encoder_high_channels"]),
-        target_stride=int(cfg["model"]["token_stride"]),
-        use_multiscale_fusion=bool(cfg["model"]["encoder_multiscale_fusion"]),
-        use_skip_connections=bool(cfg["model"]["encoder_skip_connections"]),
-        use_detail_enhance=bool(cfg["model"]["encoder_detail_enhance"]),
-        low_weight=float(cfg["model"]["encoder_low_weight"]),
-        mid_weight=float(cfg["model"]["encoder_mid_weight"]),
-        high_weight=float(cfg["model"]["encoder_high_weight"]),
-        skip_weight=float(cfg["model"]["encoder_skip_weight"]),
-        detail_weight=float(cfg["model"]["encoder_detail_weight"]),
-        low_detail_weight=float(cfg["model"]["encoder_low_detail_weight"]),
-        mid_detail_weight=float(cfg["model"]["encoder_mid_detail_weight"]),
-        log_shapes=bool(cfg["model"]["encoder_log_shapes"]),
+        low_stage=int(encoder_cfg["encoder_low_stage"]),
+        mid_stage=int(encoder_cfg["encoder_mid_stage"]),
+        high_stage=int(encoder_cfg["encoder_high_stage"]),
+        low_channels=int(encoder_cfg["encoder_low_channels"]),
+        mid_channels=int(encoder_cfg["encoder_mid_channels"]),
+        high_channels=int(encoder_cfg["encoder_high_channels"]),
+        target_stride=int(encoder_cfg["target_stride"]),
+        use_multiscale_fusion=bool(encoder_cfg["multi_scale_fusion"]),
+        use_skip_connections=bool(encoder_cfg["skip_connections"]),
+        use_detail_enhance=bool(encoder_cfg["detail_enhance"]),
+        low_weight=float(encoder_cfg["low_weight"]),
+        mid_weight=float(encoder_cfg["mid_weight"]),
+        high_weight=float(encoder_cfg["high_weight"]),
+        skip_weight=float(encoder_cfg["skip_weight"]),
+        detail_weight=float(encoder_cfg["detail_weight"]),
+        low_detail_weight=float(encoder_cfg["low_detail_weight"]),
+        mid_detail_weight=float(encoder_cfg["mid_detail_weight"]),
+        max_token_count=int(encoder_cfg["max_token_count"]),
+        shared_latent=bool(encoder_cfg["shared_latent"]),
+        token_reuse=bool(encoder_cfg["token_reuse"]),
+        feature_reuse=bool(encoder_cfg["feature_reuse"]),
+        global_encoding_mode=str(encoder_cfg["global_encoding_mode"]),
+        memory_efficient_mode=bool(encoder_cfg["memory_efficient_mode"]),
+        log_shapes=bool(encoder_cfg["log_shapes"] or cfg["logging"]["log_shapes"]),
     )
     return encoder.to(device).eval()
 
@@ -354,10 +389,10 @@ def build_token_table(
     table_batch = int(cfg["train"]["table_batch"])
     table_workers = int(cfg["train"]["table_workers"])
     table_fp16 = bool(cfg["train"]["table_fp16"])
-    image_size = int(cfg["model"]["image_size"])
-    rvq_levels = int(cfg["model"]["rvq_levels"])
-    bootstrap_images = max(1, int(cfg["model"]["codebook_bootstrap_images"]))
-    bootstrap_tokens = max(128, int(cfg["model"]["codebook_bootstrap_tokens"]))
+    image_size = int(cfg["encoder"]["image_size"])
+    rvq_levels = int(cfg["encoder"]["rvq_levels"])
+    bootstrap_images = max(1, int(cfg["encoder"]["codebook_bootstrap_images"]))
+    bootstrap_tokens = max(128, int(cfg["encoder"]["codebook_bootstrap_tokens"]))
     use_pin_memory = device.type == "cuda" if use_pin_memory is None else bool(use_pin_memory)
 
     loader = DataLoader(
@@ -401,14 +436,15 @@ def build_token_table(
     count = len(samples)
     if logger:
         logger.info(
-            "token table build starting | samples=%d | batch_size=%d | workers=%d | pin_memory=%s | token_stride=%s | rvq_levels=%d | codebook=%d",
+            "token table build starting | samples=%d | batch_size=%d | workers=%d | pin_memory=%s | token_stride=%s | max_tokens=%s | rvq_levels=%d | codebook=%d",
             count,
             table_batch,
             table_workers,
             use_pin_memory,
             cfg["model"].get("token_stride"),
+            cfg["encoder"].get("max_token_count"),
             rvq_levels,
-            int(cfg["model"]["rvq_m"]),
+            int(cfg["encoder"]["codebook_size"]),
         )
     progress = tqdm(
         loader,

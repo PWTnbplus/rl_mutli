@@ -27,3 +27,27 @@ def nms(boxes: list[list[float]], scores: list[float], iou_th: float = 0.5) -> l
         order = rest[overlap <= iou_th]
     return keep
 
+
+def class_aware_nms(
+    predictions: list[dict],
+    *,
+    iou_th: float = 0.5,
+    max_boxes: int | None = None,
+) -> list[dict]:
+    if not predictions:
+        return []
+    grouped: dict[int, list[dict]] = {}
+    for prediction in predictions:
+        grouped.setdefault(int(prediction["class_id"]), []).append(prediction)
+
+    kept: list[dict] = []
+    for class_id, items in grouped.items():
+        del class_id
+        boxes = [item["box"] for item in items]
+        scores = [float(item["score"]) for item in items]
+        keep = nms(boxes, scores, iou_th=iou_th)
+        kept.extend(items[index] for index in keep)
+    kept.sort(key=lambda item: float(item["score"]), reverse=True)
+    if max_boxes is not None:
+        kept = kept[: int(max_boxes)]
+    return kept

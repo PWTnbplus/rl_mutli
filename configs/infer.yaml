@@ -1,8 +1,17 @@
 run:
-  name: infer_demo
+  name: infer_baseline
 
-infer:
-  conf_th: 0.25
-  cls_th: 0.4
-  nms_iou: 0.5
-
+evaluation:
+  confidence_threshold: 0.25
+  class_threshold: 0.25
+  objectness_threshold: 0.05
+  score_threshold: 0.05
+  presence_threshold: 0.05
+  category_threshold: 0.10
+  nms_threshold: 0.5
+  max_boxes: 50
+  max_detections: 50
+  max_agents: 5
+  force_finalize_on_max_steps: true
+  retry_with_relaxed_thresholds_when_empty: true
+  debug_topk: 5

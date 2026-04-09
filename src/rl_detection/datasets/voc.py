@@ -562,6 +562,12 @@ def load_samples(
                     ),
                 )
             continue
+        class_ids = [cls_id for cls_id, _ in gts]
+        unique_classes = sorted(set(class_ids))
+        class_hist = {classes[class_id]: class_ids.count(class_id) for class_id in unique_classes}
+        multi_hot = [0] * len(classes)
+        for class_id in unique_classes:
+            multi_hot[class_id] = 1
         samples.append(
             {
                 "id": sample_id,
@@ -570,6 +576,12 @@ def load_samples(
                 "data_root": os.fspath(Path(data_root)),
                 "size": (width, height),
                 "gts": gts,
+                "class_ids": class_ids,
+                "classes_present": unique_classes,
+                "class_names_present": [classes[class_id] for class_id in unique_classes],
+                "class_hist": class_hist,
+                "multi_hot_labels": multi_hot,
+                "num_objects": len(gts),
             }
         )
     return samples

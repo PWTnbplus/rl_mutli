@@ -150,20 +150,20 @@ def replace_code_many_gpu(
     rvq_levels: int,
     rvq_topk: int,
 ):
-    del img_idx
     _, _, height, width = z_grid.shape
     cx_i = cx.long().clamp(0, width - 1)
     cy_i = cy.long().clamp(0, height - 1)
     level, kth = decode_replace(actions, move_actions=move_actions, rvq_topk=rvq_topk, rvq_levels=rvq_levels)
 
     for index in range(actions.size(0)):
+        img = int(img_idx[index].item())
         lvl = int(level[index].item())
         choice = int(kth[index].item())
         y = int(cy_i[index].item())
         x = int(cx_i[index].item())
         code = codebooks[lvl]
-        current_id = int(idx_levels[index, lvl, y, x].item())
-        token = z_grid[index, :, y, x].float()
+        current_id = int(idx_levels[img, lvl, y, x].item())
+        token = z_grid[img, :, y, x].float()
         sim = F.normalize(token, dim=0) @ F.normalize(code, dim=1).t()
         top_idx = torch.topk(sim, k=rvq_topk + 1, largest=True).indices.tolist()
         candidates = [item for item in top_idx if item != current_id][:rvq_topk]
@@ -171,6 +171,5 @@ def replace_code_many_gpu(
             continue
         new_id = candidates[min(choice, len(candidates) - 1)]
         delta = (code[new_id] - code[current_id]).to(token.dtype)
-        z_grid[index, :, y, x] = (token + delta).to(z_grid.dtype)
-        idx_levels[index, lvl, y, x] = int(new_id)
-
+        z_grid[img, :, y, x] = (token + delta).to(z_grid.dtype)
+        idx_levels[img, lvl, y, x] = int(new_id)
